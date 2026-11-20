@@ -4,28 +4,39 @@
 
 # Adobe Genuine Service Blocker
 
-<p><b>PowerShell tool that stops, disables and keeps disabled Adobe Genuine Service (AGS) on Windows, removing the recurring "non-genuine software" pop-up alerts in Adobe Acrobat.</b></p>
+<p><b>PowerShell utility that stops, disables, and keeps Adobe Genuine Service (AGS) disabled on Windows, preventing unlicensed pop-ups and grace-period notices in Adobe Acrobat.</b></p>
 
 </div>
 
----
+
 
 ## About the Project
 
-Adobe Genuine Service runs in the background as `AGSService` and `AdobeGCClient`. It periodically displays alert dialogs on top of Adobe Acrobat. `AdobeServiceBlocker.ps1` installs a small blocker script under `%ProgramFiles%\AGSBlocker` and registers a scheduled task that runs as SYSTEM at startup and once a day. Each run:
+**Adobe Genuine Service Blocker** keeps `AGSService` and `AdobeGCClient` from interrupting your workflow with recurring license banners and pop-up alerts. `AdobeServiceBlocker.ps1` deploys a lightweight blocker to `%ProgramFiles%\AGSBlocker` and runs a daily + startup `SYSTEM` task that:
 
-- stops the `AGSService` service and sets its startup type to **Disabled**;
-- terminates the `AGSService` and `AdobeGCClient` processes;
-- disables the Adobe Genuine scheduled tasks (`AdobeGCInvoker-*`, `*Adobe-Genuine*`);
-- writes what it changed to a rotating log file.
+- Stops `AGSService` and sets its startup type to **Disabled**
+- Kills running `AGSService` and `AdobeGCClient` processes
+- Disables Adobe Genuine scheduled tasks (`AdobeGCInvoker-*`, `*Adobe-Genuine*`)
+- Logs every action to a rotating log file
 
-The script saves the original `AGSService` startup type when it installs the blocker. Running `-Uninstall` restores that startup type, which makes every change reversible.
+Everything is reversible: the original `AGSService` startup mode is saved on install and restored automatically when running `-Uninstall`.
+
+
+
+## Detected AGS Prompts & Error Messages
+
+Blocks the recurring English banners, modal dialogs, and pop-up alerts triggered by Adobe Genuine Service, including:
+
+- **Countdown Banners:** `THIS APP WILL DISABLE IN 10 DAYS / 5 DAYS / 1 DAY`, `THIS UNLICENSED ADOBE APP WILL BE DISABLED SOON`, `THIS UNLICENSED ADOBE APP HAS BEEN DISABLED`, `UNLICENSED ADOBE APP DETECTED`
+- **Main Alerts:** `This unlicensed Adobe app is not genuine and will be disabled soon`, `This unlicensed Adobe app has been disabled`, `Sorry, this Adobe app is not available`, `You have one or more unlicensed Adobe apps on your device`, `The Adobe software you are using is not genuine`
+- **Window & Service Titles:** `Adobe Genuine Service Alert`, `Adobe Genuine Software Integrity Service`, `Adobe Genuine Verification Failure`, `Adobe Acrobat - Unlicensed App`
+- **Grace-Period & Lockout Copy:** *"Adobe offers you a 5-day grace period to switch to a genuine Adobe app at a discount and uninstall unlicensed Adobe apps."* / *"This unlicensed Adobe app has been disabled. We've alerted you multiple times that this app is not genuine and will be disabled."*
 
 <p align="center">
   <img src="adobe-genuine-alert.png" alt="Adobe Genuine Service Alert Dialog" width="520">
 </p>
 
----
+
 
 ## How to Use
 
@@ -48,7 +59,7 @@ The script saves the original `AGSService` startup type when it installs the blo
 > [!NOTE]
 > `irm` (Invoke-RestMethod) downloads the script from the raw GitHub source, and `iex` (Invoke-Expression) runs it in memory. Always check the URL before you run a remote script.
 
----
+
 
 ### Method 2: Local Execution (Acrobat Installer & Alert Blocker)
 
@@ -78,7 +89,7 @@ The script saves the original `AGSService` startup type when it installs the blo
 > - `.\scripts\AdobeServiceBlocker.ps1 -Status` shows the current state of the service, processes and tasks without changing anything.
 > - `.\scripts\AdobeServiceBlocker.ps1 -WhatIf` previews the changes before they are applied.
 
----
+
 
 ## System Requirements
 
@@ -105,7 +116,7 @@ The script saves the original `AGSService` startup type when it installs the blo
   </tr>
 </table>
 
----
+
 
 ## Project Structure
 
@@ -121,7 +132,7 @@ Adobe-Genuine-Service-AGS-Alert/
 └── README.md
 ```
 
----
+
 
 ## Contact
 

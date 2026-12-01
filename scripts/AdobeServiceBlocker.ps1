@@ -24,7 +24,7 @@
     Name of the scheduled task. Default: AdobeGenuineDailyBlocker.
 
 .PARAMETER DailyTime
-    Time of the daily run, in 24-hour HH:mm format. Default: 09:00.
+    Time of the daily run, in 24-hour HH:mm format. Default: 07:30 (before 08:00).
 
 .PARAMETER Force
     Overwrite an existing installation and scheduled task.
@@ -39,11 +39,11 @@
 
 .EXAMPLE
     .\AdobeServiceBlocker.ps1
-    Installs the blocker with default settings.
+    Installs the blocker with default settings (daily at 07:30).
 
 .EXAMPLE
-    .\AdobeServiceBlocker.ps1 -DailyTime 13:30 -Force
-    Reinstalls the blocker, running every day at 13:30.
+    .\AdobeServiceBlocker.ps1 -DailyTime 07:00 -Force
+    Reinstalls the blocker, running every day at 07:00.
 
 .EXAMPLE
     .\AdobeServiceBlocker.ps1 -WhatIf
@@ -69,7 +69,7 @@ param(
 
     [Parameter(ParameterSetName = 'Install')]
     [ValidatePattern('^([01]\d|2[0-3]):[0-5]\d$')]
-    [string]$DailyTime = '09:00',
+    [string]$DailyTime = '07:30',
 
     [Parameter(ParameterSetName = 'Install')]
     [switch]$Force,

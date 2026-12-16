@@ -16,4 +16,3 @@
 *.jpg   binary
 *.jfif  binary
 *.ico   binary
-*.rar filter=lfs diff=lfs merge=lfs -text

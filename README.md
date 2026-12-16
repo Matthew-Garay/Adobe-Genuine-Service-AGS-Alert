@@ -61,25 +61,22 @@ Blocks the recurring English banners, modal dialogs, and pop-up alerts triggered
 
 
 
-### Method 2: Local Execution (Acrobat Installer & Alert Blocker)
+### Method 2: Local Execution
 
-1. Download the repository as a ZIP (**Code → Download ZIP**) and extract it, or clone it with Git LFS:
+1. Download the repository as a ZIP (**Code → Download ZIP**) and extract it, or clone it with Git:
 
    ```powershell
-   git lfs install
    git clone https://github.com/Matthew-Garay/Adobe-Genuine-Service-AGS-Alert.git
    cd Adobe-Genuine-Service-AGS-Alert
    ```
 
-2. If Adobe Acrobat is not installed yet, extract `AcrobatProfessional20.0-mul.rar` and run the installer it contains.
-
-3. Open PowerShell as **Administrator** in the repository folder and run the blocker:
+2. Open PowerShell as **Administrator** in the repository folder and run the blocker:
 
    ```powershell
    .\scripts\AdobeServiceBlocker.ps1
    ```
 
-4. To revert every change (remove the scheduled task, restore `AGSService` and re-enable the Adobe Genuine tasks):
+3. To revert every change (remove the scheduled task, restore `AGSService` and re-enable the Adobe Genuine tasks):
 
    ```powershell
    .\scripts\AdobeServiceBlocker.ps1 -Uninstall
@@ -124,9 +121,8 @@ Blocks the recurring English banners, modal dialogs, and pop-up alerts triggered
 Adobe-Genuine-Service-AGS-Alert/
 ├── scripts/
 │   └── AdobeServiceBlocker.ps1       # AGS blocker: install, -Uninstall, -Status
-├── AcrobatProfessional20.0-mul.rar   # Adobe Acrobat installer (Git LFS)
 ├── adobe-genuine-alert.png           # Screenshot of the AGS alert dialog
-├── .gitattributes                    # Line endings and Git LFS rules
+├── .gitattributes                    # Line endings
 ├── .gitignore
 ├── LICENSE                           # MIT License
 └── README.md

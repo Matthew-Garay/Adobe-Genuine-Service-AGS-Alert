@@ -1,11 +1,32 @@
 <#
 .SYNOPSIS
-    Windows 10-focused blocker for Adobe Genuine Service (AGS) artifacts without disabling scheduled tasks.
+    Stops AGSService, deletes Adobe Genuine and Update scheduled tasks, purges
+    residual Adobe Genuine folders, and installs a background watcher on Windows 10/11.
 
-.DESCRIPTION
-    Stops AGSService (if present), terminates AdobeGCClient/AdobeCleanUpUtility, optionally checks
-    and removes residual folders under Program Files / Program Files (x86), and installs a SYSTEM
-    watcher that logs diagnostics without mutating Adobe scheduled tasks.
+.PARAMETER InstallDirectory
+    Target folder for Invoke-AGSBlock.ps1, state.json, logs, and optional backups.
+    Default: "$env:ProgramFiles\AGSBlocker".
+
+.PARAMETER TaskName
+    Name of the blocker's own scheduled task. Default: AdobeGenuineDailyBlocker.
+
+.PARAMETER DailyTime
+    Daily maintenance check time in HH:mm (24h). Default: 07:30.
+
+.PARAMETER KeepBackup
+    Save a zip backup of removed Adobe Genuine directories inside InstallDirectory\backups.
+
+.PARAMETER NoFirewall
+    Skip creating outbound Windows Defender Firewall block rules.
+
+.PARAMETER Force
+    Overwrite existing blocker task/watcher and re-run full cleanup.
+
+.PARAMETER Uninstall
+    Stop watcher, remove blocker task, firewall rules, and install directory, and restore AGSService startup type.
+
+.PARAMETER Status
+    Show current OS, service, processes, watcher, remaining tasks, firewall rules, and remaining folders.
 #>
 
 [CmdletBinding(SupportsShouldProcess = $true, DefaultParameterSetName = 'Install')]
@@ -22,10 +43,10 @@ param(
     [string]$DailyTime = '07:30',
 
     [Parameter(ParameterSetName = 'Install')]
-    [switch]$SkipPurge,
+    [switch]$KeepBackup,
 
     [Parameter(ParameterSetName = 'Install')]
-    [switch]$KeepBackup,
+    [switch]$NoFirewall,
 
     [Parameter(ParameterSetName = 'Install')]
     [switch]$Force,
@@ -40,12 +61,14 @@ param(
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
 
-$script:ToolVersion     = '1.3.0'
+$script:ToolVersion     = '1.5.0'
 $script:ServiceName     = 'AGSService'
 $script:ProcessNames    = @('AGSService', 'AdobeGCClient', 'AdobeCleanUpUtility')
 $script:TargetExeNames  = @('AdobeGCClient.exe', 'AGSService.exe', 'AdobeCleanUpUtility.exe')
+$script:TaskPatterns    = @('*AdobeGCInvoker*', '*Adobe-Genuine*', '*Adobe Acrobat Update Task*', '*AdobeUpdate*')
 $script:BlockerFileName = 'Invoke-AGSBlock.ps1'
 $script:StateFileName   = 'state.json'
+$script:FirewallPrefix  = 'Block_AGS_'
 
 function Write-Step {
     param(
@@ -67,14 +90,12 @@ function Test-IsAdministrator {
     return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
-function Test-Windows10Environment {
+function Get-OSInfo {
     $os = Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction SilentlyContinue
-    $psMajor = $PSVersionTable.PSVersion.Major
-    return [pscustomobject]@{
-        Caption      = if ($os) { $os.Caption } else { 'Unknown' }
-        BuildNumber  = if ($os) { $os.BuildNumber } else { 'Unknown' }
-        PSVersion    = $PSVersionTable.PSVersion.ToString()
-        IsPS5Plus    = ($psMajor -ge 5)
+    [pscustomobject]@{
+        Caption     = if ($os) { [string]$os.Caption } else { 'Windows' }
+        BuildNumber = if ($os) { [string]$os.BuildNumber } else { '0' }
+        PSVersion   = $PSVersionTable.PSVersion.ToString()
     }
 }
 
@@ -82,26 +103,73 @@ function Get-GenuineCandidatePaths {
     $roots = @(
         ${env:ProgramFiles},
         ${env:ProgramFiles(x86)},
-        $env:ProgramData
+        $env:ProgramData,
+        $env:LocalAppData
     ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -Unique
 
-    $candidates = New-Object System.Collections.Generic.List[string]
+    $found = New-Object System.Collections.Generic.List[string]
     foreach ($root in $roots) {
         $paths = @(
             (Join-Path $root 'Common Files\Adobe\AdobeGCClient'),
             (Join-Path $root 'Common Files\Adobe\AdobeGCInvoker'),
-            (Join-Path $root 'Adobe\Adobe Genuine Software Integrity Service')
+            (Join-Path $root 'Adobe\Adobe Genuine Software Integrity Service'),
+            (Join-Path $root 'Adobe\AdobeGCClient'),
+            (Join-Path $root 'Adobe\AdobeGCData')
         )
         foreach ($p in $paths) {
-            if (Test-Path -LiteralPath $p) { [void]$candidates.Add($p) }
+            if (Test-Path -LiteralPath $p) { [void]$found.Add($p) }
         }
     }
-    return @($candidates | Select-Object -Unique)
+    return @($found | Select-Object -Unique)
+}
+
+function Get-TargetAdobeTasks {
+    param([string]$ExcludeTaskName = $TaskName)
+    $allTasks = Get-ScheduledTask -ErrorAction SilentlyContinue
+    $matched = New-Object System.Collections.Generic.List[object]
+
+    foreach ($t in $allTasks) {
+        if ($t.TaskName -eq $ExcludeTaskName) { continue }
+        $fullName = "$($t.TaskPath)$($t.TaskName)"
+        foreach ($pattern in $script:TaskPatterns) {
+            if ($t.TaskName -like $pattern -or $fullName -like $pattern) {
+                [void]$matched.Add($t)
+                break
+            }
+        }
+    }
+    return @($matched)
+}
+
+function Remove-TargetAdobeTasks {
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    param()
+
+    $removed = @()
+    $failed  = @()
+    $tasks   = Get-TargetAdobeTasks
+
+    foreach ($t in $tasks) {
+        $label = "$($t.TaskPath)$($t.TaskName)"
+        if (-not $PSCmdlet.ShouldProcess($label, 'Delete scheduled task')) { continue }
+        try {
+            Unregister-ScheduledTask -TaskPath $t.TaskPath -TaskName $t.TaskName -Confirm:$false -ErrorAction Stop
+            $removed += $label
+        }
+        catch {
+            $failed += "$label ($($_.Exception.Message))"
+        }
+    }
+
+    return [pscustomobject]@{
+        Removed   = $removed
+        Failed    = $failed
+        Remaining = @(Get-TargetAdobeTasks | ForEach-Object { "$($_.TaskPath)$($_.TaskName)" })
+    }
 }
 
 function Stop-TargetProcesses {
-    param([string[]]$Names = $script:ProcessNames)
-    Get-Process -Name $Names -ErrorAction SilentlyContinue | ForEach-Object {
+    Get-Process -Name $script:ProcessNames -ErrorAction SilentlyContinue | ForEach-Object {
         Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue
     }
 }
@@ -116,6 +184,46 @@ function Stop-RunningBlockers {
             $_.CommandLine -like "*$ScriptName*"
         } |
         ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+}
+
+function Set-AGSFirewallRules {
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    param()
+
+    if (-not (Get-Command -Name New-NetFirewallRule -ErrorAction SilentlyContinue)) {
+        Write-Step 'NetSecurity firewall cmdlets not available; skipped firewall rules.' -Level Warn
+        return
+    }
+
+    $roots = @(${env:ProgramFiles}, ${env:ProgramFiles(x86)}) | Where-Object { $_ } | Select-Object -Unique
+    $targets = New-Object System.Collections.Generic.List[string]
+    foreach ($root in $roots) {
+        foreach ($exe in $script:TargetExeNames) {
+            $candidate = Join-Path $root "Common Files\Adobe\AdobeGCClient\$exe"
+            if (Test-Path -LiteralPath $candidate) { [void]$targets.Add($candidate) }
+        }
+    }
+
+    foreach ($exe in ($targets | Select-Object -Unique)) {
+        $ruleName = $script:FirewallPrefix + [IO.Path]::GetFileNameWithoutExtension($exe) + '_' + ([math]::Abs($exe.GetHashCode()))
+        if (-not $PSCmdlet.ShouldProcess($exe, "Block outbound traffic ($ruleName)")) { continue }
+        Remove-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue
+        New-NetFirewallRule -DisplayName $ruleName -Direction Outbound -Program $exe -Action Block -Profile Any | Out-Null
+        Write-Step "Firewall rule active: $ruleName" -Level Ok
+    }
+}
+
+function Remove-AGSFirewallRules {
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    param()
+
+    if (-not (Get-Command -Name Get-NetFirewallRule -ErrorAction SilentlyContinue)) { return }
+    $rules = Get-NetFirewallRule -DisplayName "$($script:FirewallPrefix)*" -ErrorAction SilentlyContinue
+    foreach ($r in $rules) {
+        if ($PSCmdlet.ShouldProcess($r.DisplayName, 'Remove firewall rule')) {
+            Remove-NetFirewallRule -InputObject $r -ErrorAction SilentlyContinue
+        }
+    }
 }
 
 function Remove-GenuineArtifacts {
@@ -134,9 +242,9 @@ function Remove-GenuineArtifacts {
     if ($CreateBackup) {
         $backupDir = Join-Path $BackupRoot 'backups'
         if (-not (Test-Path -LiteralPath $backupDir)) { $null = New-Item -Path $backupDir -ItemType Directory -Force }
-        $zipPath = Join-Path $backupDir ("AdobeGenuine-" + (Get-Date -Format 'yyyyMMdd-HHmmss') + ".zip")
+        $zipPath = Join-Path $backupDir ("AdobeGenuine-" + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.zip')
         try { Compress-Archive -Path $paths -DestinationPath $zipPath -CompressionLevel Optimal -Force }
-        catch { Write-Step "Backup omitido/fallido: $($_.Exception.Message)" -Level Warn }
+        catch { Write-Step "Backup skipped: $($_.Exception.Message)" -Level Warn }
     }
 
     foreach ($target in $paths) {
@@ -147,7 +255,9 @@ function Remove-GenuineArtifacts {
             Remove-Item -LiteralPath $target -Recurse -Force -ErrorAction Stop
             $removed += $target
         }
-        catch { $failed += "$target ($($_.Exception.Message))" }
+        catch {
+            $failed += "$target ($($_.Exception.Message))"
+        }
     }
 
     return [pscustomobject]@{
@@ -160,12 +270,15 @@ function Remove-GenuineArtifacts {
 function Get-BlockerPayload {
     $processList = ($script:ProcessNames | ForEach-Object { "'$_'" }) -join ', '
     $exeFilter   = ($script:TargetExeNames | ForEach-Object { "ProcessName = '$_'" }) -join ' OR '
+    $patternList = ($script:TaskPatterns | ForEach-Object { "'$_'" }) -join ', '
 
     return @"
-# Generated by AdobeServiceBlocker v$($script:ToolVersion) (no scheduled-task disabling).
+# Generated by AdobeServiceBlocker v$($script:ToolVersion)
 `$ErrorActionPreference = 'Continue'
 `$log = Join-Path -Path `$PSScriptRoot -ChildPath 'blocker.log'
 `$targetProcesses = @($processList)
+`$taskPatterns    = @($patternList)
+`$selfTaskName    = '$TaskName'
 
 function Rotate-Log {
     if ((Test-Path -LiteralPath `$log) -and (Get-Item -LiteralPath `$log).Length -gt 1MB) {
@@ -177,38 +290,50 @@ function Write-Log([string]`$Message) {
     '{0}  {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), `$Message |
         Out-File -LiteralPath `$log -Append -Encoding utf8
 }
-function Enforce-ServiceOnly {
-    `$service = Get-Service -Name '$($script:ServiceName)' -ErrorAction SilentlyContinue
-    if (`$service) {
-        if (`$service.Status -ne 'Stopped') {
-            Stop-Service -Name `$service.Name -Force -ErrorAction SilentlyContinue
-            Write-Log "Stopped service `$(`$service.Name)"
+function Enforce-ServiceAndTasks {
+    `$svc = Get-Service -Name '$($script:ServiceName)' -ErrorAction SilentlyContinue
+    if (`$svc) {
+        if (`$svc.Status -ne 'Stopped') {
+            Stop-Service -Name `$svc.Name -Force -ErrorAction SilentlyContinue
+            Write-Log "Stopped service `$(`$svc.Name)"
         }
-        if (`$service.StartType -ne 'Disabled') {
-            Set-Service -Name `$service.Name -StartupType Disabled -ErrorAction SilentlyContinue
-            Write-Log "Disabled service `$(`$service.Name) (was `$(`$service.StartType))"
+        if (`$svc.StartType -ne 'Disabled') {
+            Set-Service -Name `$svc.Name -StartupType Disabled -ErrorAction SilentlyContinue
+            Write-Log "Disabled service `$(`$svc.Name)"
+        }
+    }
+
+    Get-ScheduledTask -ErrorAction SilentlyContinue | ForEach-Object {
+        if (`$_.TaskName -eq `$selfTaskName) { return }
+        `$full = "`$(`$_.TaskPath)`$(`$_.TaskName)"
+        foreach (`$pat in `$taskPatterns) {
+            if (`$_.TaskName -like `$pat -or `$full -like `$pat) {
+                Unregister-ScheduledTask -TaskPath `$_.TaskPath -TaskName `$_.TaskName -Confirm:`$false -ErrorAction SilentlyContinue
+                Write-Log "Deleted task `$full"
+                break
+            }
         }
     }
 }
 function Kill-TargetProcesses {
     Get-Process -Name `$targetProcesses -ErrorAction SilentlyContinue | ForEach-Object {
-        `$procName = `$_.ProcessName; `$procId = `$_.Id
+        `$n = `$_.ProcessName; `$procId = `$_.Id
         Stop-Process -Id `$procId -Force -ErrorAction SilentlyContinue
-        Write-Log "Terminated process `$procName (PID `$procId)"
+        Write-Log "Terminated `$n (PID `$procId)"
     }
 }
 
-Write-Log "Background blocker v$($script:ToolVersion) started (PID `$PID)"
-Enforce-ServiceOnly
+Write-Log "Watcher v$($script:ToolVersion) started (PID `$PID)"
+Enforce-ServiceAndTasks
 Kill-TargetProcesses
 
 `$sourceId = 'AdobeGCClientStartWatcher'
 Unregister-Event -SourceIdentifier `$sourceId -ErrorAction SilentlyContinue
 `$query = "SELECT * FROM Win32_ProcessStartTrace WHERE $exeFilter"
 `$eventSub = Register-CimIndicationEvent -Query `$query -SourceIdentifier `$sourceId -ErrorAction SilentlyContinue
-if (-not `$eventSub) { Write-Log "CIM event unavailable; polling fallback (1500ms)" }
+if (-not `$eventSub) { Write-Log "CIM trace unavailable; using 2000ms polling fallback" }
 
-`$lastMaintenance = Get-Date
+`$lastMaint = Get-Date
 while (`$true) {
     if (`$eventSub) {
         `$ev = Wait-Event -SourceIdentifier `$sourceId -Timeout 0 -ErrorAction SilentlyContinue
@@ -218,18 +343,18 @@ while (`$true) {
             Remove-Event -EventIdentifier `$ev.EventIdentifier -ErrorAction SilentlyContinue
             if (`$evPid) {
                 Stop-Process -Id `$evPid -Force -ErrorAction SilentlyContinue
-                Write-Log "Instant-killed `$(`$evName) (PID `$evPid)"
+                Write-Log "Killed on launch `$(`$evName) (PID `$evPid)"
             }
             Kill-TargetProcesses
             `$ev = Wait-Event -SourceIdentifier `$sourceId -Timeout 0 -ErrorAction SilentlyContinue
         }
     }
     Kill-TargetProcesses
-    if (((Get-Date) - `$lastMaintenance).TotalSeconds -ge 120) {
-        Enforce-ServiceOnly
-        `$lastMaintenance = Get-Date
+    if (((Get-Date) - `$lastMaint).TotalSeconds -ge 120) {
+        Enforce-ServiceAndTasks
+        `$lastMaint = Get-Date
     }
-    Start-Sleep -Milliseconds 1500
+    Start-Sleep -Milliseconds 2000
 }
 "@
 }
@@ -249,13 +374,13 @@ function Save-OriginalState {
     param([Parameter(Mandatory)][string]$Directory)
     $statePath = Join-Path -Path $Directory -ChildPath $script:StateFileName
     if (Test-Path -LiteralPath $statePath) { return }
-    $service = Get-Service -Name $script:ServiceName -ErrorAction SilentlyContinue
+    $svc = Get-Service -Name $script:ServiceName -ErrorAction SilentlyContinue
     $state = [ordered]@{
         toolVersion      = $script:ToolVersion
         installedAt      = (Get-Date).ToString('o')
-        serviceStartType = if ($service) { [string]$service.StartType } else { $null }
+        serviceStartType = if ($svc) { [string]$svc.StartType } else { $null }
     }
-    if ($PSCmdlet.ShouldProcess($statePath, 'Save service state')) {
+    if ($PSCmdlet.ShouldProcess($statePath, 'Save original service startup type')) {
         $state | ConvertTo-Json | Out-File -LiteralPath $statePath -Encoding utf8
     }
 }
@@ -274,6 +399,7 @@ function Install-BlockerScript {
 function Install-BlockerTask {
     [CmdletBinding(SupportsShouldProcess = $true)]
     param([Parameter(Mandatory)][string]$BlockerPath, [Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][string]$At)
+
     $powershell = Join-Path -Path $env:SystemRoot -ChildPath 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $arguments  = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$BlockerPath`""
     $action     = New-ScheduledTaskAction -Execute $powershell -Argument $arguments
@@ -281,10 +407,11 @@ function Install-BlockerTask {
         New-ScheduledTaskTrigger -AtStartup
         New-ScheduledTaskTrigger -Daily -At ([datetime]::ParseExact($At, 'HH:mm', $null))
     )
-    $principal  = New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount -RunLevel Highest
+    $principal  = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
     $settings   = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero)
+
     if ($PSCmdlet.ShouldProcess($Name, 'Register scheduled task')) {
-        $null = ScheduledTasks\Register-ScheduledTask -TaskName $Name -Action $action -Trigger $triggers -Principal $principal -Settings $settings -Description 'Keeps AGSService stopped without altering scheduled tasks.' -Force
+        $null = Register-ScheduledTask -TaskName $Name -Action $action -Trigger $triggers -Principal $principal -Settings $settings -Description 'Keeps AGSService stopped, deletes Adobe Genuine/Update tasks, and monitors artifacts.' -Force
     }
 }
 
@@ -292,14 +419,16 @@ function Invoke-Install {
     [CmdletBinding(SupportsShouldProcess = $true)]
     [OutputType([int])]
     param()
-    $envInfo = Test-Windows10Environment
-    Write-Step "OS: $($envInfo.Caption) (Build $($envInfo.BuildNumber)) | PowerShell $($envInfo.PSVersion)"
+
+    $os = Get-OSInfo
+    Write-Step "OS: $($os.Caption) (Build $($os.BuildNumber)) | PS $($os.PSVersion)"
 
     $existing = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
     if ($existing -and -not $Force) {
         Write-Step "Task '$TaskName' already exists. Use -Force or -Uninstall." -Level Warn
         return 1
     }
+
     if ($Force -and $PSCmdlet.ShouldProcess($script:BlockerFileName, 'Stop existing watchers')) {
         Stop-RunningBlockers -ScriptName $script:BlockerFileName
         Start-Sleep -Milliseconds 300
@@ -308,18 +437,46 @@ function Invoke-Install {
     Initialize-SecureDirectory -Path $InstallDirectory
     Save-OriginalState -Directory $InstallDirectory
 
-    if (-not $SkipPurge) {
-        $res = Remove-GenuineArtifacts -BackupRoot $InstallDirectory -CreateBackup:$KeepBackup
-        foreach ($r in $res.Removed) { Write-Step "Removed: $r" -Level Ok }
-        foreach ($f in $res.Failed)  { Write-Step "Failed: $f" -Level Warn }
-        Write-Step ("Remaining folders: " + ($(if ($res.Remaining.Count -eq 0) { 'None' } else { $res.Remaining -join ', ' }))) -Level ($(if ($res.Remaining.Count -eq 0) { 'Ok' } else { 'Warn' }))
+    # 1. Firewall rules before deleting executables
+    if (-not $NoFirewall) {
+        Set-AGSFirewallRules
     }
 
+    # 2. Delete Adobe Genuine and Update scheduled tasks
+    Write-Step 'Deleting Adobe Genuine / Update scheduled tasks...'
+    $taskRes = Remove-TargetAdobeTasks
+    foreach ($r in $taskRes.Removed) { Write-Step "Deleted task: $r" -Level Ok }
+    foreach ($f in $taskRes.Failed)  { Write-Step "Could not delete task: $f" -Level Warn }
+    if ($taskRes.Remaining.Count -eq 0) {
+        Write-Step 'Task check OK: no Adobe Genuine / Update tasks remaining.' -Level Ok
+    }
+
+    # 3. Stop service and processes, then purge folders
+    Stop-TargetProcesses
+    $svc = Get-Service -Name $script:ServiceName -ErrorAction SilentlyContinue
+    if ($svc) {
+        Stop-Service -Name $svc.Name -Force -ErrorAction SilentlyContinue
+        Set-Service -Name $svc.Name -StartupType Disabled -ErrorAction SilentlyContinue
+        Write-Step "Stopped and disabled service: $($svc.Name)" -Level Ok
+    }
+
+    Write-Step 'Scanning and deleting Adobe Genuine folders...'
+    $res = Remove-GenuineArtifacts -BackupRoot $InstallDirectory -CreateBackup:$KeepBackup
+    foreach ($r in $res.Removed) { Write-Step "Removed folder: $r" -Level Ok }
+    foreach ($f in $res.Failed)  { Write-Step "Could not remove folder: $f" -Level Warn }
+    $remMsg = if ($res.Remaining.Count -eq 0) { 'None' } else { $res.Remaining -join ', ' }
+    Write-Step "Folder check: remaining = $remMsg" -Level ($(if ($res.Remaining.Count -eq 0) { 'Ok' } else { 'Warn' }))
+
+    # 4. Install persistent watcher
     $blockerPath = Install-BlockerScript -Directory $InstallDirectory
+    Write-Step "Script written: $blockerPath" -Level Ok
+
     Install-BlockerTask -BlockerPath $blockerPath -Name $TaskName -At $DailyTime
-    if ($PSCmdlet.ShouldProcess($TaskName, 'Start task')) {
+    Write-Step "Task registered: $TaskName" -Level Ok
+
+    if ($PSCmdlet.ShouldProcess($TaskName, 'Start watcher task')) {
         Start-ScheduledTask -TaskName $TaskName
-        Write-Step "Installed & started. Log: $(Join-Path $InstallDirectory 'blocker.log')" -Level Ok
+        Write-Step "Watcher started. Log: $(Join-Path $InstallDirectory 'blocker.log')" -Level Ok
     }
     return 0
 }
@@ -328,6 +485,7 @@ function Invoke-Uninstall {
     [CmdletBinding(SupportsShouldProcess = $true)]
     [OutputType([int])]
     param()
+
     $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
     $directory = $InstallDirectory
     $scriptName = $script:BlockerFileName
@@ -335,8 +493,10 @@ function Invoke-Uninstall {
         $m = [regex]::Match([string]$task.Actions[0].Arguments, '-File\s+"([^"]+)"')
         if ($m.Success) { $directory = Split-Path $m.Groups[1].Value -Parent; $scriptName = Split-Path $m.Groups[1].Value -Leaf }
     }
+
     Stop-RunningBlockers -ScriptName $scriptName
     Start-Sleep -Milliseconds 300
+    Remove-AGSFirewallRules
 
     $statePath = Join-Path -Path $directory -ChildPath $script:StateFileName
     $originalStartType = 'Manual'
@@ -344,15 +504,21 @@ function Invoke-Uninstall {
         $saved = (Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json).serviceStartType
         if ($saved) { $originalStartType = [string]$saved }
     }
+
     if ($task -and $PSCmdlet.ShouldProcess($TaskName, 'Unregister task')) {
-        ScheduledTasks\Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
+        Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
+        Write-Step "Task removed: $TaskName" -Level Ok
     }
-    $service = Get-Service -Name $script:ServiceName -ErrorAction SilentlyContinue
-    if ($service -and $PSCmdlet.ShouldProcess($script:ServiceName, "Restore to $originalStartType")) {
+
+    $svc = Get-Service -Name $script:ServiceName -ErrorAction SilentlyContinue
+    if ($svc -and $PSCmdlet.ShouldProcess($script:ServiceName, "Restore startup type to $originalStartType")) {
         Set-Service -Name $script:ServiceName -StartupType $originalStartType
+        Write-Step "Service restored: $originalStartType" -Level Ok
     }
-    if ((Test-Path -LiteralPath $directory) -and $PSCmdlet.ShouldProcess($directory, 'Remove install dir')) {
+
+    if ((Test-Path -LiteralPath $directory) -and $PSCmdlet.ShouldProcess($directory, 'Remove install directory')) {
         Remove-Item -LiteralPath $directory -Recurse -Force
+        Write-Step "Removed directory: $directory" -Level Ok
     }
     return 0
 }
@@ -360,22 +526,27 @@ function Invoke-Uninstall {
 function Get-BlockerStatus {
     [CmdletBinding()]
     param()
-    $envInfo = Test-Windows10Environment
-    $service = Get-Service -Name $script:ServiceName -ErrorAction SilentlyContinue
-    $task    = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
-    $info    = if ($task) { $task | Get-ScheduledTaskInfo } else { $null }
+
+    $os = Get-OSInfo
+    $svc = Get-Service -Name $script:ServiceName -ErrorAction SilentlyContinue
+    $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+    $info = if ($task) { $task | Get-ScheduledTaskInfo } else { $null }
     $watchers = @(Get-CimInstance -ClassName Win32_Process -Filter "Name = 'powershell.exe'" -ErrorAction SilentlyContinue |
         Where-Object { $_.CommandLine -and $_.CommandLine -like "*$($script:BlockerFileName)*" })
-    $remaining = @(Get-GenuineCandidatePaths)
+    $remainingPaths = @(Get-GenuineCandidatePaths)
+    $remainingTasks = @(Get-TargetAdobeTasks | ForEach-Object { "$($_.TaskPath)$($_.TaskName)" })
+    $fwCount = @(Get-NetFirewallRule -DisplayName "$($script:FirewallPrefix)*" -ErrorAction SilentlyContinue).Count
     $logPath = Join-Path -Path $InstallDirectory -ChildPath 'blocker.log'
 
     [pscustomobject]@{
-        OS                    = "$($envInfo.Caption) ($($envInfo.BuildNumber))"
-        ServiceInstalled      = [bool]$service
-        ServiceStatus         = if ($service) { [string]$service.Status } else { 'n/a' }
-        ServiceStartType      = if ($service) { [string]$service.StartType } else { 'n/a' }
-        GenuineFoldersPresent = ($remaining.Count -gt 0)
-        RemainingPaths        = $remaining
+        OS                    = "$($os.Caption) ($($os.BuildNumber))"
+        ServiceInstalled      = [bool]$svc
+        ServiceStatus         = if ($svc) { [string]$svc.Status } else { 'n/a' }
+        ServiceStartType      = if ($svc) { [string]$svc.StartType } else { 'n/a' }
+        FirewallRulesActive   = $fwCount
+        RemainingAdobeTasks   = $remainingTasks
+        GenuineFoldersPresent = ($remainingPaths.Count -gt 0)
+        RemainingPaths        = $remainingPaths
         RunningAdobeProcs     = @(Get-Process -Name $script:ProcessNames -ErrorAction SilentlyContinue).Count
         BackgroundWatchers    = $watchers.Count
         WatcherPIDs           = @($watchers | ForEach-Object { $_.ProcessId })

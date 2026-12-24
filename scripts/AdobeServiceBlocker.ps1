@@ -61,7 +61,7 @@ param(
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
 
-$script:ToolVersion     = '1.5.0'
+$script:ToolVersion     = '1.6.0'
 $script:ServiceName     = 'AGSService'
 $script:ProcessNames    = @('AGSService', 'AdobeGCClient', 'AdobeCleanUpUtility')
 $script:TargetExeNames  = @('AdobeGCClient.exe', 'AGSService.exe', 'AdobeCleanUpUtility.exe')
@@ -88,6 +88,47 @@ function Test-IsAdministrator {
     $identity  = [Security.Principal.WindowsIdentity]::GetCurrent()
     $principal = New-Object -TypeName Security.Principal.WindowsPrincipal -ArgumentList $identity
     return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+function Get-BoundArgumentList {
+    param([hashtable]$BoundParams)
+    $list = New-Object System.Collections.Generic.List[string]
+    foreach ($key in $BoundParams.Keys) {
+        $val = $BoundParams[$key]
+        if ($val -is [switch]) {
+            if ($val.IsPresent) { [void]$list.Add("-$key") }
+        }
+        elseif ($null -ne $val) {
+            [void]$list.Add("-$key")
+            $escaped = ([string]$val).Replace('"', '\"')
+            [void]$list.Add("`"$escaped`"")
+        }
+    }
+    return @($list)
+}
+
+function Request-ElevatedRelaunch {
+    param(
+        [Parameter(Mandatory)][string]$ScriptPath,
+        [string[]]$BoundArgs = @()
+    )
+
+    $psExe = Join-Path -Path $env:SystemRoot -ChildPath 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$ScriptPath`"") + $BoundArgs
+
+    Write-Step 'No tienes permisos de Administrador. Solicitando elevacion en PowerShell...' -Level Warn
+    try {
+        $proc = Start-Process -FilePath $psExe -ArgumentList $argList -Verb RunAs -PassThru -ErrorAction Stop
+        $proc.WaitForExit()
+        return [int]$proc.ExitCode
+    }
+    catch {
+        Write-Step 'No se pudo elevar. Abre PowerShell como Administrador y ejecuta el script de nuevo.' -Level Error
+        if ([Environment]::UserInteractive) {
+            [void](Read-Host 'Presiona Enter para salir')
+        }
+        return 1
+    }
 }
 
 function Get-OSInfo {
@@ -437,12 +478,10 @@ function Invoke-Install {
     Initialize-SecureDirectory -Path $InstallDirectory
     Save-OriginalState -Directory $InstallDirectory
 
-    # 1. Firewall rules before deleting executables
     if (-not $NoFirewall) {
         Set-AGSFirewallRules
     }
 
-    # 2. Delete Adobe Genuine and Update scheduled tasks
     Write-Step 'Deleting Adobe Genuine / Update scheduled tasks...'
     $taskRes = Remove-TargetAdobeTasks
     foreach ($r in $taskRes.Removed) { Write-Step "Deleted task: $r" -Level Ok }
@@ -451,7 +490,6 @@ function Invoke-Install {
         Write-Step 'Task check OK: no Adobe Genuine / Update tasks remaining.' -Level Ok
     }
 
-    # 3. Stop service and processes, then purge folders
     Stop-TargetProcesses
     $svc = Get-Service -Name $script:ServiceName -ErrorAction SilentlyContinue
     if ($svc) {
@@ -467,7 +505,6 @@ function Invoke-Install {
     $remMsg = if ($res.Remaining.Count -eq 0) { 'None' } else { $res.Remaining -join ', ' }
     Write-Step "Folder check: remaining = $remMsg" -Level ($(if ($res.Remaining.Count -eq 0) { 'Ok' } else { 'Warn' }))
 
-    # 4. Install persistent watcher
     $blockerPath = Install-BlockerScript -Directory $InstallDirectory
     Write-Step "Script written: $blockerPath" -Level Ok
 
@@ -559,7 +596,14 @@ function Get-BlockerStatus {
 
 if ($MyInvocation.InvocationName -ne '.') {
     if (-not (Test-IsAdministrator)) {
-        Write-Step 'Run PowerShell as Administrator.' -Level Error
+        $scriptPath = $PSCommandPath
+        if (-not $scriptPath) { $scriptPath = $MyInvocation.MyCommand.Path }
+        if ($scriptPath) {
+            $boundArgs = Get-BoundArgumentList -BoundParams $PSBoundParameters
+            $code = Request-ElevatedRelaunch -ScriptPath $scriptPath -BoundArgs $boundArgs
+            exit $code
+        }
+        Write-Step 'Abre PowerShell como Administrador y vuelve a ejecutar este script.' -Level Error
         exit 1
     }
     Write-Step "AdobeServiceBlocker v$($script:ToolVersion)"

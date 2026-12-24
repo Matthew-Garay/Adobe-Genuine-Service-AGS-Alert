@@ -12,13 +12,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 - Install removes the Adobe Genuine folders from Program Files, Program Files (x86) and ProgramData (`AdobeGCClient`, `AdobeGCInvoker`, `Adobe Genuine Software Integrity Service`) and checks that they are gone. `-SkipPurge` keeps them; `-KeepBackup` saves a zip of them first.
 - A background watcher stops `AGSService`, `AdobeGCClient` and `AdobeCleanUpUtility` as soon as they start, using process start events with a one-second polling fallback.
-- The service and the Adobe Genuine scheduled tasks are checked every minute, so changes made by Adobe are reverted.
-- `-Force` stops a running blocker before reinstalling.
-- `-Status` shows whether the watcher is running.
-- `-DailyTime`, `-InstallDirectory`, `-TaskName`, `-SkipPurge` and `-KeepBackup` parameters.
+- `-SkipPurge` and `-KeepBackup` options for the folder removal.
 
 ### Changed
 
+- The service and the Adobe Genuine scheduled tasks are checked every minute. Before, they were checked only at startup and once a day, so changes made by Adobe stayed until the next run.
+- `-Force` stops a running blocker before reinstalling.
 - Default daily check time is `07:30` (it was `09:00`).
 
 ### Fixed

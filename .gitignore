@@ -1,4 +1,4 @@
-﻿# Third-party installers and archives are never committed to this repository.
+# Third-party installers and archives are never committed to this repository.
 # Get Adobe software only from https://www.adobe.com/
 *.rar
 *.zip

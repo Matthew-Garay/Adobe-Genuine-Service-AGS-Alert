@@ -155,9 +155,11 @@ function Remove-GenuineArtifacts {
         return [pscustomobject]@{ Removed = @(); Failed = @(); Remaining = @() }
     }
 
-    Stop-TargetProcesses
+    if ($PSCmdlet.ShouldProcess(($script:ProcessNames -join ', '), 'Stop Adobe Genuine processes')) {
+        Stop-TargetProcesses
+    }
 
-    if ($CreateBackup) {
+    if ($CreateBackup -and $PSCmdlet.ShouldProcess($BackupRoot, 'Save backup zip of Adobe Genuine directories')) {
         $backupDir = Join-Path $BackupRoot 'backups'
         if (-not (Test-Path -LiteralPath $backupDir)) {
             $null = New-Item -Path $backupDir -ItemType Directory -Force

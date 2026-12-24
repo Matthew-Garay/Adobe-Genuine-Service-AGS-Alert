@@ -4,7 +4,7 @@
 
 # Adobe Genuine Service Blocker
 
-**Stops Adobe Genuine Service (AGS) and keeps it disabled, so Adobe Acrobat stops showing unlicensed-app alerts.**
+**Stops Adobe Genuine Service (AGS) and keeps it disabled, so Adobe Acrobat stops showing unlicensed-app alerts.** It runs in the background, reverts the changes Adobe makes to the service and its tasks, and can be undone with a single command.
 
 Windows 10 and 11 &nbsp;·&nbsp; PowerShell 5.1+ &nbsp;·&nbsp; Fully reversible &nbsp;·&nbsp; No external dependencies
 

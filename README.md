@@ -4,9 +4,9 @@
 
 # Adobe Genuine Service Blocker
 
-**Stops Adobe Genuine Service (AGS) and keeps it disabled, so Adobe Acrobat stops showing unlicensed-app alerts.** It runs in the background, reverts the changes Adobe makes to the service and its tasks, and can be undone with a single command.
+**Stops Adobe Genuine Service (AGS) and keeps it disabled, so Adobe Acrobat stops showing unlicensed-app alerts.** It runs in the background and reverts the changes Adobe makes to the service and its tasks.
 
-Windows 10 and 11 &nbsp;·&nbsp; PowerShell 5.1+ &nbsp;·&nbsp; Fully reversible &nbsp;·&nbsp; No external dependencies
+Windows 10 and 11 &nbsp;·&nbsp; PowerShell 5.1+ &nbsp;·&nbsp; Uninstall command included &nbsp;·&nbsp; No external dependencies
 
 <br>
 
@@ -21,7 +21,7 @@ Windows 10 and 11 &nbsp;·&nbsp; PowerShell 5.1+ &nbsp;·&nbsp; Fully reversible
 ## How to Install
 
 > [!IMPORTANT]
-> Run PowerShell **as Administrator**. The script stops if it is not elevated.
+> The script needs **Administrator** rights. The one-line command stops if PowerShell is not elevated; a local copy asks for permission and opens again.
 
 ### Option 1 · One command (recommended)
 
@@ -40,7 +40,7 @@ irm https://raw.githubusercontent.com/Matthew-Garay/Adobe-Genuine-Service-AGS-Al
 ```
 
 > [!NOTE]
-> `irm` downloads the script from GitHub and `iex` runs it in memory. To run a fixed release instead of the latest code, replace `main` in the URL with a tag such as `v1.2.0`.
+> `irm` downloads the script from GitHub and `iex` runs it in memory. To run a fixed release instead of the latest code, replace `main` in the URL with a tag such as `v1.2.0`. Options can differ between releases.
 
 ### Option 2 · Run a local copy
 
@@ -58,7 +58,7 @@ git clone https://github.com/Matthew-Garay/Adobe-Genuine-Service-AGS-Alert.git
 .\scripts\AdobeServiceBlocker.ps1
 ```
 
-**3.** To revert every change:
+**3.** To uninstall it:
 
 ```powershell
 .\scripts\AdobeServiceBlocker.ps1 -Uninstall
@@ -76,10 +76,10 @@ git clone https://github.com/Matthew-Garay/Adobe-Genuine-Service-AGS-Alert.git
 | `.\AdobeServiceBlocker.ps1` | Installs the blocker, removes the Adobe Genuine folders and starts the background watcher |
 | `-Status` | Shows the service, processes, watcher and scheduled tasks. Changes nothing |
 | `-WhatIf` | Shows what would change without applying it |
-| `-Uninstall` | Removes the scheduled task and the install folder, restores the service startup type and re-enables the Adobe Genuine tasks |
+| `-Uninstall` | Removes the scheduled task and the install folder, removes the firewall rules and restores the service startup type. Deleted tasks and folders are not restored |
 | `-Force` | Reinstalls over an existing installation |
 | `-DailyTime 13:30` | Time of the daily check, in 24-hour `HH:mm` format (default `07:30`) |
-| `-SkipPurge` | Keeps the Adobe Genuine folders instead of removing them |
+| `-NoFirewall` | Does not create the outbound firewall rules |
 | `-KeepBackup` | Saves a zip of the removed folders in `InstallDirectory\backups` |
 | `-InstallDirectory <path>` | Install folder (default `%ProgramFiles%\AGSBlocker`) |
 | `-TaskName <name>` | Name of the scheduled task (default `AdobeGenuineDailyBlocker`) |
@@ -89,15 +89,18 @@ git clone https://github.com/Matthew-Garay/Adobe-Genuine-Service-AGS-Alert.git
 ## What It Does
 
 - Stops `AGSService` and sets its startup type to **Disabled**.
-- Watches for `AGSService`, `AdobeGCClient` and `AdobeCleanUpUtility`, and stops them as soon as they start. If process events are not available, it checks every second instead.
-- Checks the service and the Adobe Genuine scheduled tasks every minute, so a change made by an Adobe update is reverted.
-- Disables the Adobe Genuine scheduled tasks (`AdobeGCInvoker*` and `*Adobe-Genuine*`).
+- Watches for `AGSService`, `AdobeGCClient` and `AdobeCleanUpUtility`, and stops them as soon as they start. If process events are not available, it checks every two seconds instead.
+- Checks the service and the Adobe Genuine scheduled tasks every two minutes, so a change made by an Adobe update is reverted.
+- **Deletes** the Adobe Genuine and Adobe update scheduled tasks (`AdobeGCInvoker`, `Adobe-Genuine`, `Adobe Acrobat Update Task` and `AdobeUpdate`).
+- Creates outbound firewall rules (`Block_AGS_*`) for the Adobe Genuine programs, unless you use `-NoFirewall`.
 - Runs at Windows startup and every day at the set time, as `SYSTEM`.
 - Saves the original service state in `state.json`, so `-Uninstall` can restore it.
 - Logs every action to `blocker.log` in the install folder.
 
 > [!CAUTION]
-> During install, the blocker **deletes** the Adobe Genuine folders in `Common Files\Adobe` (`AdobeGCClient`, `AdobeGCInvoker`) and `Adobe\Adobe Genuine Software Integrity Service`, under Program Files, Program Files (x86) and ProgramData. Deleted files are not sent to the Recycle Bin. Use `-KeepBackup` to keep a zip of them, or `-SkipPurge` to leave them in place.
+> During install, the blocker **deletes** the Adobe Genuine folders in `Common Files\Adobe` (`AdobeGCClient`, `AdobeGCInvoker`) and `Adobe\Adobe Genuine Software Integrity Service`, under Program Files, Program Files (x86) and ProgramData. Deleted files are not sent to the Recycle Bin. Use `-KeepBackup` to keep a zip of them.
+>
+> It also **deletes** the Acrobat update task, so Acrobat no longer updates itself. Install security updates by hand from **Help → Check for updates**.
 
 <br>
 
@@ -136,13 +139,13 @@ No. The blocker stops Adobe Genuine Service and its alerts. It does not change y
 <details>
 <summary><b>Why does it need Administrator rights?</b></summary>
 <br>
-It stops and configures a Windows service, changes scheduled tasks and removes folders in Program Files. Windows only allows that for administrators, so the script stops if PowerShell is not elevated.
+It stops and configures a Windows service, changes scheduled tasks and removes folders in Program Files. Windows only allows that for administrators, so the script needs an elevated PowerShell.
 </details>
 
 <details>
 <summary><b>Can I undo it?</b></summary>
 <br>
-Yes. <code>-Uninstall</code> removes the blocker, restores the service startup type and re-enables the Adobe Genuine tasks. Folders deleted during install are not restored unless you used <code>-KeepBackup</code>.
+Partly. <code>-Uninstall</code> removes the blocker and its firewall rules, and restores the service startup type. It does not bring back the deleted scheduled tasks or folders: for those, repair or reinstall Acrobat. With <code>-KeepBackup</code> you also have a zip of the folders.
 </details>
 
 <details>
@@ -186,6 +189,6 @@ Adobe-Genuine-Service-AGS-Alert/
 ---
 
 <div align="center">
-  <sub><b>Adobe Genuine Service Blocker</b> &nbsp;·&nbsp; Version 1.2.0 &nbsp;·&nbsp; MIT License</sub><br>
+  <sub><b>Adobe Genuine Service Blocker</b> &nbsp;·&nbsp; Version 1.6.0 &nbsp;·&nbsp; MIT License</sub><br>
   <sub>Adobe Acrobat and Adobe Genuine Service are trademarks of Adobe Inc. App icons by <a href="https://icons8.com">Icons8</a>.</sub>
 </div>

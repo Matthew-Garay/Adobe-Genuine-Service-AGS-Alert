@@ -6,6 +6,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+Script version 1.6.0.
+
+### Added
+
+- Outbound firewall rules (`Block_AGS_*`) for the Adobe Genuine programs. `-NoFirewall` skips them and `-Uninstall` removes them.
+- A local copy of the script asks for Administrator rights when it is not elevated.
+
+### Changed
+
+- The Adobe Genuine and Adobe update scheduled tasks are deleted instead of disabled. `-Uninstall` does not restore them.
+- The service and tasks are checked every two minutes; the polling fallback runs every two seconds.
+
+### Removed
+
+- `-SkipPurge`.
+
 ## [1.2.0] - 2026-12-24
 
 ### Added
